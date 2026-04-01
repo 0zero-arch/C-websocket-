@@ -259,6 +259,157 @@ public:
         }
         return true;
     }
-};
+
+    // 获取玩家统计数据
+    bool get_player_stats(uint64_t uid, Json::Value &stats)
+    {
+#define GET_PLAYER_STATS "select total_games, wins, losses, win_rate, recent_30_wins, aggressive_level, defensive_level, avg_move_time from player_stats where uid = %llu;"
+        char sql[4096] = {0};
+        sprintf(sql, GET_PLAYER_STATS, uid);
+        MYSQL_RES *res = NULL;
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            bool ret = mysql_util::mysql_exec(_mysql, sql);
+            if (ret == false)
+            {
+                DLOG("get player stats failed!!\n");
+                return false;
+            }
+            res = mysql_store_result(_mysql);
+            if (res == NULL)
+            {
+                DLOG("have no player stats info!!");
+                return false;
+            }
+        }
+        int row_num = mysql_num_rows(res);
+        if (row_num != 1)
+        {
+            DLOG("the player stats information queried is not unique!!");
+            return false;
+        }
+        MYSQL_ROW row = mysql_fetch_row(res);
+        stats["total"] = std::stoi(row[0]);
+        stats["wins"] = std::stoi(row[1]);
+        stats["losses"] = std::stoi(row[2]);
+        stats["win_rate"] = std::stof(row[3]);
+        stats["recent_30_wins"] = std::stoi(row[4]);
+        stats["aggressive_level"] = std::stoi(row[5]);
+        stats["defensive_level"] = std::stoi(row[6]);
+        stats["avg_move_time"] = std::stof(row[7]);
+        mysql_free_result(res);
+        return true;
+    }
+
+    // 更新玩家统计数据
+    bool update_player_stats(uint64_t uid, const Json::Value &stats)
+    {
+#define UPDATE_PLAYER_STATS "update player_stats set total_games = %d, wins = %d, losses = %d, win_rate = %f, recent_30_wins = %d, aggressive_level = %d, defensive_level = %d, avg_move_time = %f, updated_at = CURRENT_TIMESTAMP where uid = %llu;"
+#define INSERT_PLAYER_STATS "insert into player_stats (uid, total_games, wins, losses, win_rate, recent_30_wins, aggressive_level, defensive_level, avg_move_time) values (%llu, %d, %d, %d, %f, %d, %d, %d, %f);"
+        // 先检查记录是否存在
+        Json::Value existing_stats;
+        if (get_player_stats(uid, existing_stats))
+        {
+            // 更新现有记录
+            char sql[4096] = {0};
+            sprintf(sql, UPDATE_PLAYER_STATS,
+                stats.get("total", existing_stats.get("total", 0)).asInt(),
+                stats.get("wins", existing_stats.get("wins", 0)).asInt(),
+                stats.get("losses", existing_stats.get("losses", 0)).asInt(),
+                stats.get("win_rate", existing_stats.get("win_rate", 0.5)).asFloat(),
+                stats.get("recent_30_wins", existing_stats.get("recent_30_wins", 0)).asInt(),
+                stats.get("aggressive_level", existing_stats.get("aggressive_level", 50)).asInt(),
+                stats.get("defensive_level", existing_stats.get("defensive_level", 50)).asInt(),
+                stats.get("avg_move_time", existing_stats.get("avg_move_time", 5.0)).asFloat(),
+                uid);
+            bool ret = mysql_util::mysql_exec(_mysql, sql);
+            if (ret == false)
+            {
+                DLOG("update player stats failed!!\n");
+                return false;
+            }
+        }
+        else
+        {
+            // 插入新记录
+            char sql[4096] = {0};
+            sprintf(sql, INSERT_PLAYER_STATS,
+                uid,
+                stats.get("total", 0).asInt(),
+                stats.get("wins", 0).asInt(),
+                stats.get("losses", 0).asInt(),
+                stats.get("win_rate", 0.5).asFloat(),
+                stats.get("recent_30_wins", 0).asInt(),
+                stats.get("aggressive_level", 50).asInt(),
+                stats.get("defensive_level", 50).asInt(),
+                stats.get("avg_move_time", 5.0).asFloat());
+            bool ret = mysql_util::mysql_exec(_mysql, sql);
+            if (ret == false)
+            {
+                DLOG("insert player stats failed!!\n");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // 记录游戏结果
+    bool record_game_result(uint64_t room_id, uint64_t white_uid, uint64_t black_uid, uint64_t winner_uid, const std::string &moves_json, int game_duration)
+    {
+#define INSERT_GAME_RECORD "insert into game_records (room_id, white_uid, black_uid, winner_uid, moves_json, game_duration) values (%llu, %llu, %llu, %llu, '%s', %d);"
+        char sql[4096] = {0};
+        sprintf(sql, INSERT_GAME_RECORD, room_id, white_uid, black_uid, winner_uid, moves_json.c_str(), game_duration);
+        bool ret = mysql_util::mysql_exec(_mysql, sql);
+        if (ret == false)
+        {
+            DLOG("insert game record failed!!\n");
+            return false;
+        }
+        return true;
+    }
+
+    // 存储玩家特征
+    bool store_player_features(uint64_t uid, const std::string &feature_vector)
+    {
+#define UPDATE_PLAYER_FEATURES "update player_features set feature_vector = '%s', last_updated = CURRENT_TIMESTAMP where uid = %llu;"
+#define INSERT_PLAYER_FEATURES "insert into player_features (uid, feature_vector) values (%llu, '%s');"
+        // 先检查记录是否存在
+        char check_sql[4096] = {0};
+        sprintf(check_sql, "select * from player_features where uid = %llu;", uid);
+        MYSQL_RES *res = NULL;
+        bool exists = false;
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            bool ret = mysql_util::mysql_exec(_mysql, check_sql);
+            if (ret)
+            {
+                res = mysql_store_result(_mysql);
+                if (res && mysql_num_rows(res) > 0)
+                {
+                    exists = true;
+                }
+                if (res) mysql_free_result(res);
+            }
+        }
+        
+        char sql[4096] = {0};
+        if (exists)
+        {
+            sprintf(sql, UPDATE_PLAYER_FEATURES, feature_vector.c_str(), uid);
+        }
+        else
+        {
+            sprintf(sql, INSERT_PLAYER_FEATURES, uid, feature_vector.c_str());
+        }
+        
+        bool ret = mysql_util::mysql_exec(_mysql, sql);
+        if (ret == false)
+        {
+            DLOG("store player features failed!!\n");
+            return false;
+        }
+        return true;
+    }
+};  
 
 #endif

@@ -9,7 +9,7 @@
 
 // 玩家特征向量
 struct PlayerFeature {
-    uint64_t uid;
+    uint64_t uid;             // 玩家ID
     float win_rate;           // 胜率
     float avg_move_time;      // 平均思考时间
     int aggressive_level;     // 进攻等级 0-100
@@ -28,6 +28,7 @@ public:
         float score = 0.0f;
         
         // 1. 胜率相近度 (权重: 30%)
+        //
         float win_rate_diff = std::abs(p1.win_rate - p2.win_rate);
         float win_rate_score = (1.0f - std::min(win_rate_diff / 0.3f, 1.0f)) * 0.3f;
         
@@ -50,14 +51,18 @@ public:
                                    const Json::Value& game_stats) {
         PlayerFeature feat;
         feat.uid = user_data["id"].asUInt64();
-        feat.total_games = game_stats["total"].asInt();
+        feat.total_games = game_stats.get("total", 0).asInt();
+        int wins = game_stats.get("wins", 0).asInt();
         feat.win_rate = feat.total_games > 0 ? 
-                        (float)game_stats["wins"].asInt() / feat.total_games : 0.5f;
-        feat.recent_30_wins = game_stats["recent_30_wins"].asInt();
+                        (float)wins / feat.total_games : 0.5f;
+        feat.recent_30_wins = game_stats.get("recent_30_wins", 0).asInt();
         
-        // 计算技能等级 (基于胜率和最近表现)
-        feat.skill_level = (feat.win_rate * 0.6f + 
-                          (feat.recent_30_wins / 30.0f) * 0.4f) * 10.0f; // 0-10分
+        // 计算技能等级 (基于胜率、最近表现和总游戏数)
+        float recent_performance = (float)feat.recent_30_wins / 30.0f;
+        float experience_factor = std::min((float)feat.total_games / 100.0f, 1.0f);
+        feat.skill_level = (feat.win_rate * 0.5f + 
+                          recent_performance * 0.3f + 
+                          experience_factor * 0.2f) * 10.0f; // 0-10分
         
         // 估算玩家风格 (实际应该通过棋步分析)
         feat.aggressive_level = game_stats.get("aggressive_level", 50).asInt();

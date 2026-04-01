@@ -82,7 +82,7 @@
 int main()
 {
     // online_test();
-    gobang_server _server(HOST,USER,PASS,DBNAME,PORT);
+    gobang_server_with_ai _server(HOST,USER,PASS,DBNAME,PORT);
     _server.start(8085);
     return 0;
 }

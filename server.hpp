@@ -8,10 +8,12 @@
 #include "util.hpp"
 #include "Redis.hpp"         //添加redis封装类
 #define WWWROOT "./wwwroot/" // 客户端访问根目录
-
+#include "ai_matcher.hpp"
+#include "ai_opponent.hpp"
+#include "content_filter.hpp"
 class gobang_server
 {
-private:
+protected:
     std::string _web_root;                // 静态资源跟目录
     wsserver_t _wssrv;                    // websocket服务器核心对象
     user_table _ut;                       // 数据库管理句柄
@@ -226,6 +228,7 @@ private:
         }
     }
     // 立即发送响应数据
+    protected:
     void ws_resp(wsserver_t::connection_ptr conn, Json::Value &resp)
     {
         std::string body;
@@ -268,6 +271,7 @@ private:
         }
         return ssp;
     }
+    private:
     void wsopen_game_hall(wsserver_t::connection_ptr conn)
     {
         Json::Value resp_json;
@@ -388,7 +392,8 @@ private:
         }
     }
     //
-    void wsmsg_game_hall(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg)
+    protected:
+    virtual void wsmsg_game_hall(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg)
     {
         Json::Value resp_json; //
         std::string resp_body; // 相应正文
@@ -428,6 +433,7 @@ private:
         resp_json["result"] = false;
         return ws_resp(conn, resp_json);
     }
+    private:
     void wsmsg_game_room(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg)
     {
         Json::Value resp_json;
@@ -519,6 +525,148 @@ public:
         _wssrv.listen(port);
         _wssrv.start_accept();
         _wssrv.run();
+    }
+};
+
+class gobang_server_with_ai : public gobang_server {
+private:
+    AIMatchManager _ai_matcher;
+    CompositeContentFilter _content_filter;
+    std::map<uint64_t, GobangAI> _ai_opponents; // room_id -> AI引擎
+    
+public:
+    gobang_server_with_ai(const std::string &host,
+                          const std::string &user,
+                          const std::string &pass,
+                          const std::string &dbname,
+                          uint16_t port = 3306,
+                          const std::string &wwwroot = WWWROOT)
+        : gobang_server(host, user, pass, dbname, port, wwwroot), 
+          _ai_matcher(&_ut),
+          _content_filter(nullptr) // 可以传入AI审核器
+    {}
+    
+    // 重写匹配处理函数
+    void wsmsg_game_hall(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg) override {
+        Json::Value resp_json;
+        session_ptr ssp = get_session_by_cookie(conn);
+        if (ssp.get() == nullptr) return;
+        
+        std::string req_body = msg->get_payload();
+        Json::Value req_json;
+        if (!json_util::unserialize(req_body, req_json)) {
+            resp_json["result"] = false;
+            resp_json["reason"] = "请求解析失败";
+            return ws_resp(conn, resp_json);
+        }
+        
+        if (req_json["optype"].asString() == "match_start") {
+            // 从数据库获取玩家统计数据
+            Json::Value user_data, game_stats;
+            _ut.select_by_id(ssp->get_user(), user_data);
+            
+            // 获取游戏统计数据
+            if (!_ut.get_player_stats(ssp->get_user(), game_stats)) {
+                // 如果没有统计数据，创建默认数据
+                game_stats["total"] = 0;
+                game_stats["wins"] = 0;
+                game_stats["losses"] = 0;
+                game_stats["win_rate"] = 0.5f;
+                game_stats["recent_30_wins"] = 0;
+                game_stats["aggressive_level"] = 50;
+                game_stats["defensive_level"] = 50;
+                game_stats["avg_move_time"] = 5.0f;
+                _ut.update_player_stats(ssp->get_user(), game_stats);
+            }
+            
+            // 使用AI匹配系统
+            _ai_matcher.addPlayerFeature(user_data, game_stats);
+            
+            _mm.add(ssp->get_user());
+            resp_json["optype"] = "match_start";
+            resp_json["result"] = true;
+            return ws_resp(conn, resp_json);
+        }
+        else if (req_json["optype"].asString() == "play_with_ai") {
+            // 新功能: 与AI对战
+            int difficulty = req_json.get("difficulty", 3).asInt();
+            // 确保难度在有效范围内
+            difficulty = std::max(1, std::min(5, difficulty));
+            
+            room_ptr rp = _rm.create_room(ssp->get_user(), 0); // 0表示AI
+            
+            if (rp.get() != nullptr) {
+                _ai_opponents[rp->id()] = GobangAI(difficulty);
+                resp_json["optype"] = "play_with_ai";
+                resp_json["result"] = true;
+                resp_json["room_id"] = (Json::UInt64)rp->id();
+                resp_json["difficulty"] = difficulty;
+            } else {
+                resp_json["optype"] = "play_with_ai";
+                resp_json["result"] = false;
+                resp_json["reason"] = "创建房间失败";
+            }
+            return ws_resp(conn, resp_json);
+        }
+        else if (req_json["optype"].asString() == "match_stop") {
+            _mm.del(ssp->get_user());
+            resp_json["optype"] = "match_stop";
+            resp_json["result"] = true;
+            return ws_resp(conn, resp_json);
+        }
+        else {
+            resp_json["optype"] = "unknow";
+            resp_json["reason"] = "请求类型未知";
+            resp_json["result"] = false;
+            return ws_resp(conn, resp_json);
+        }
+    }
+    
+    // 重写聊天处理函数
+    Json::Value handle_chat_with_filter(Json::Value &req) {
+        Json::Value json_resp = req;
+        std::string msg = req["message"].asString();
+        
+        // 使用内容过滤器
+        if (!_content_filter.isSafe(msg)) {
+            json_resp["result"] = false;
+            json_resp["reason"] = "消息包含不适当内容";
+            return json_resp;
+        }
+        
+        // 过滤消息
+        std::string filtered_msg = _content_filter.filter(msg);
+        json_resp["message"] = filtered_msg;
+        json_resp["result"] = true;
+        
+        return json_resp;
+    }
+    
+    // AI出招处理
+    void handleAIMove(uint64_t room_id) {
+        auto it = _ai_opponents.find(room_id);
+        if (it == _ai_opponents.end()) return;
+        
+        room_ptr rp = _rm.get_room_by_rid(room_id);
+        if (rp.get() == nullptr) return;
+        
+        // 获取当前棋盘
+        auto board = rp->getBoard(); // 需要在room类中添加此方法
+        it->second.setBoard(board);
+        
+        // AI计算最优着法
+        auto [ai_row, ai_col] = it->second.getMove();
+        
+        // 构造AI着法请求
+        Json::Value ai_move;
+        ai_move["optype"] = "put_chess";
+        ai_move["room_id"] = (Json::UInt64)room_id;
+        ai_move["uid"] = 0; // AI玩家ID
+        ai_move["row"] = ai_row;
+        ai_move["col"] = ai_col;
+        
+        // 直接调用房间处理
+        rp->handle_request(ai_move);
     }
 };
 

@@ -98,23 +98,32 @@ public:
     }
     uint64_t get_white_user() { return _white_id; }
     uint64_t get_black_user() { return _black_id; }
+    
+    // 获取棋盘状态，供AI引擎使用
+    std::vector<std::vector<int>> getBoard() const {
+        return _board;
+    }
 
     // 处理下棋动作
     Json::Value handle_chess(Json::Value &req)
     {
         Json::Value json_resp = req; //
-        // 判断房间中两个玩家是否都在线，任意一个不在线，就是另一方获胜
+        // 判断房间中玩家是否在线
         int chess_row = req["row"].asInt();
         int chess_col = req["col"].asInt(); // 获取请求中的行列数据
         uint64_t cur_uid = req["uid"].asUInt64();
+        
+        // 检查白棋玩家是否在线
         if (_online_user->is_in_game_room(_white_id) == false)
         {
-            json_resp["result"] = true; //...
+            json_resp["result"] = true;
             json_resp["reason"] = "运气真好，对方掉线，不战而胜!";
             json_resp["winner"] = (Json::UInt64)_black_id;
             return json_resp;
         }
-        if (_online_user->is_in_game_room(_black_id) == false)
+        
+        // 检查黑棋玩家是否在线（如果不是AI）
+        if (_black_id != 0 && _online_user->is_in_game_room(_black_id) == false)
         {
             json_resp["result"] = true;
             json_resp["reason"] = "运气真好！对方掉线，不战而胜！";
@@ -165,16 +174,23 @@ public:
         {
             uint64_t winner_id = (Json::UInt64)(uid == _white_id ? _black_id : _white_id);
             json_resp["optype"] = "put_chess";
-            json_resp["result"] = true; //
+            json_resp["result"] = true;
             json_resp["reason"] = "对方掉线，不战而胜! ";
             json_resp["room_id"] = (Json::UInt64)_room_id;
             json_resp["uid"] = (Json::UInt64)uid;
             json_resp["row"] = -1;
             json_resp["col"] = -1;
             json_resp["winner"] = (Json::UInt64)winner_id;
-            uint64_t loser_id = winner_id == _white_id ? _black_id : _white_id;
-            _tb_user->win(winner_id);
-            _tb_user->lose(loser_id);
+            
+            // 只有当获胜者不是AI时，才更新分数
+            if (winner_id != 0) {
+                uint64_t loser_id = winner_id == _white_id ? _black_id : _white_id;
+                _tb_user->win(winner_id);
+                // 只有当失败者不是AI时，才更新分数
+                if (loser_id != 0) {
+                    _tb_user->lose(loser_id);
+                }
+            }
             _statu = GAME_OVER;
             broadcast(json_resp);
         }
@@ -200,9 +216,15 @@ public:
             if (json_resp["winner"].asUInt64() != 0)
             {
                 uint64_t winner_id = json_resp["winner"].asUInt64();
-                uint64_t loser_id = winner_id == _white_id ? _black_id : _white_id;
-                _tb_user->win(winner_id);
-                _tb_user->lose(loser_id);
+                // 只有当获胜者不是AI时，才更新分数
+                if (winner_id != 0) {
+                    uint64_t loser_id = winner_id == _white_id ? _black_id : _white_id;
+                    _tb_user->win(winner_id);
+                    // 只有当失败者不是AI时，才更新分数
+                    if (loser_id != 0) {
+                        _tb_user->lose(loser_id);
+                    }
+                }
                 _statu = GAME_OVER;
             }
         }
@@ -238,15 +260,18 @@ public:
         {
             DLOG("房间-白棋玩家连接获取失败");
         }
-        wsserver_t::connection_ptr bconn = _online_user->get_conn_from_room(_black_id);
-        if (bconn.get() != nullptr)
-        {
-            // 3.发送响应信息
-            bconn->send(body);
-        }
-        else
-        {
-            DLOG("房间-黑棋玩家连接获取失败");
+        // 只有当黑棋玩家不是AI时，才发送消息
+        if (_black_id != 0) {
+            wsserver_t::connection_ptr bconn = _online_user->get_conn_from_room(_black_id);
+            if (bconn.get() != nullptr)
+            {
+                // 3.发送响应信息
+                bconn->send(body);
+            }
+            else
+            {
+                DLOG("房间-黑棋玩家连接获取失败");
+            }
         }
         return;
     }
@@ -279,13 +304,14 @@ public:
     // 为两个用户创建房间，并返回房间的智能指针管理对象
     room_ptr create_room(uint64_t uid1, uint64_t uid2)
     {
-        // 1. 校验两个用户是否都还在游戏大厅中，只有都在才能创建房间。
+        // 1. 校验用户是否在游戏大厅中
         if (_online_user->is_in_game_hall(uid1) == false)
         {
             DLOG("用户: %lu 不在大厅中，创建房间失败!", uid1);
             return room_ptr();
         }
-        if (_online_user->is_in_game_hall(uid2) == false)
+        // 如果uid2不为0，校验第二个用户是否在游戏大厅中
+        if (uid2 != 0 && _online_user->is_in_game_hall(uid2) == false)
         {
             DLOG("用户: %lu 不在大厅中，创建房间失败!", uid2);
             return room_ptr();
@@ -298,16 +324,20 @@ public:
 
         //存入Redis
         redis_client redis;
-        redis.create_room(_next_rid,uid1,uid2);
-        redis.set("user:room:" + std::to_string(uid1),std::to_string(_next_rid));
-        redis.expire("user:room:" + std::to_string(uid1),7200);
-        redis.set("user:room:" + std::to_string(uid2),std::to_string(_next_rid));
-        redis.expire("user:room:" + std::to_string(uid2),7200);
+        redis.create_room(_next_rid, uid1, uid2);
+        redis.set("user:room:" + std::to_string(uid1), std::to_string(_next_rid));
+        redis.expire("user:room:" + std::to_string(uid1), 7200);
+        if (uid2 != 0) {
+            redis.set("user:room:" + std::to_string(uid2), std::to_string(_next_rid));
+            redis.expire("user:room:" + std::to_string(uid2), 7200);
+        }
 
         // 3.将房间信息管理起来
         _rooms.insert(std::make_pair(_next_rid, rp));
         _users.insert(std::make_pair(uid1, _next_rid));
-        _users.insert(std::make_pair(uid2, _next_rid));
+        if (uid2 != 0) {
+            _users.insert(std::make_pair(uid2, _next_rid));
+        }
         _next_rid++;
         // 4.返回房间信息
         return rp;
