@@ -107,6 +107,9 @@ public:
     // 处理下棋动作
     Json::Value handle_chess(Json::Value &req)
     {
+        DLOG("房间：处理走棋请求，room_id=%llu, uid=%llu, row=%d, col=%d", 
+              _room_id, req["uid"].asUInt64(), req["row"].asInt(), req["col"].asInt());
+        
         Json::Value json_resp = req; //
         // 判断房间中玩家是否在线
         int chess_row = req["row"].asInt();
@@ -116,6 +119,7 @@ public:
         // 检查白棋玩家是否在线
         if (_online_user->is_in_game_room(_white_id) == false)
         {
+            DLOG("房间：白棋玩家不在线，white_id=%llu", _white_id);
             json_resp["result"] = true;
             json_resp["reason"] = "运气真好，对方掉线，不战而胜!";
             json_resp["winner"] = (Json::UInt64)_black_id;
@@ -125,28 +129,43 @@ public:
         // 检查黑棋玩家是否在线（如果不是AI）
         if (_black_id != 0 && _online_user->is_in_game_room(_black_id) == false)
         {
+            DLOG("房间：黑棋玩家不在线，black_id=%llu", _black_id);
             json_resp["result"] = true;
             json_resp["reason"] = "运气真好！对方掉线，不战而胜！";
             json_resp["winner"] = (Json::UInt64)_white_id;
             return json_resp;
         }
+        
         // 获取走棋位置，判断当前走棋是否合理(位置是否已经被占用)
         if (_board[chess_row][chess_col] != 0)
         {
+            DLOG("房间：位置已被占用，row=%d, col=%d, value=%d", 
+                  chess_row, chess_col, _board[chess_row][chess_col]);
             json_resp["result"] = false;
             json_resp["reason"] = "当前位置已经有了其他棋子! ";
             return json_resp;
         }
+        
+        // 确定棋子颜色
         int cur_color = cur_uid == _white_id ? CHESS_WHITE : CHESS_BLACK;
+        DLOG("房间：设置棋子，row=%d, col=%d, color=%d, uid=%llu", 
+              chess_row, chess_col, cur_color, cur_uid);
+        
         _board[chess_row][chess_col] = cur_color;
+        
         // 判断是否有玩家胜利，从当前位置开始判断是否存在五星连珠
         uint64_t winner_id = check_win(chess_row, chess_col, cur_color);
+        DLOG("房间：检查胜利，winner_id=%llu", winner_id);
+        
         if (winner_id != 0)
         {
             json_resp["reason"] = "五星连珠，站无敌! ";
+            DLOG("房间：游戏结束，获胜者=%llu", winner_id);
         }
+        
         json_resp["result"] = true;
         json_resp["winner"] = (Json::UInt64)winner_id;
+        DLOG("房间：走棋处理完成，result=true, winner=%llu", winner_id);
         return json_resp;
     }
     // 处理聊天动作
@@ -223,6 +242,58 @@ public:
                     // 只有当失败者不是AI时，才更新分数
                     if (loser_id != 0) {
                         _tb_user->lose(loser_id);
+                    }
+                    
+                    // 更新玩家统计数据
+                    // 为获胜者更新统计数据
+                    Json::Value winner_stats;
+                    if (_tb_user->get_player_stats(winner_id, winner_stats)) {
+                        // 更新统计数据
+                        int total_games = winner_stats.get("total", 0).asInt() + 1;
+                        int wins = winner_stats.get("wins", 0).asInt() + 1;
+                        int losses = winner_stats.get("losses", 0).asInt();
+                        float win_rate = (float)wins / total_games;
+                        int recent_30_wins = winner_stats.get("recent_30_wins", 0).asInt() + 1;
+                        if (recent_30_wins > 30) recent_30_wins = 30;
+                        
+                        Json::Value updated_stats;
+                        updated_stats["total"] = total_games;
+                        updated_stats["wins"] = wins;
+                        updated_stats["losses"] = losses;
+                        updated_stats["win_rate"] = win_rate;
+                        updated_stats["recent_30_wins"] = recent_30_wins;
+                        updated_stats["aggressive_level"] = winner_stats.get("aggressive_level", 50).asInt();
+                        updated_stats["defensive_level"] = winner_stats.get("defensive_level", 50).asInt();
+                        updated_stats["avg_move_time"] = winner_stats.get("avg_move_time", 5.0f).asFloat();
+                        
+                        _tb_user->update_player_stats(winner_id, updated_stats);
+                    }
+                    
+                    // 为失败者更新统计数据
+                    if (loser_id != 0) {
+                        Json::Value loser_stats;
+                        if (_tb_user->get_player_stats(loser_id, loser_stats)) {
+                            // 更新统计数据
+                            int total_games = loser_stats.get("total", 0).asInt() + 1;
+                            int wins = loser_stats.get("wins", 0).asInt();
+                            int losses = loser_stats.get("losses", 0).asInt() + 1;
+                            float win_rate = total_games > 0 ? (float)wins / total_games : 0.0f;
+                            int recent_30_wins = loser_stats.get("recent_30_wins", 0).asInt();
+                            if (recent_30_wins > 0) recent_30_wins--;
+                            if (recent_30_wins < 0) recent_30_wins = 0;
+                            
+                            Json::Value updated_stats;
+                            updated_stats["total"] = total_games;
+                            updated_stats["wins"] = wins;
+                            updated_stats["losses"] = losses;
+                            updated_stats["win_rate"] = win_rate;
+                            updated_stats["recent_30_wins"] = recent_30_wins;
+                            updated_stats["aggressive_level"] = loser_stats.get("aggressive_level", 50).asInt();
+                            updated_stats["defensive_level"] = loser_stats.get("defensive_level", 50).asInt();
+                            updated_stats["avg_move_time"] = loser_stats.get("avg_move_time", 5.0f).asFloat();
+                            
+                            _tb_user->update_player_stats(loser_id, updated_stats);
+                        }
                     }
                 }
                 _statu = GAME_OVER;

@@ -36,8 +36,169 @@
         let chess = document.getElementById('chess');
         let context = chess.getContext('2d');//获取chess控件的2d画布
 
-        var ws_url = "ws://" + location.host + "/room";
-        var ws_hdl = new WebSocket(ws_url);
+        var ws_url = "ws://" + location.host.replace(/:[0-9]+$/, ":8085") + "/room";
+        var ws_hdl = null;
+        var reconnectAttempts = 0;
+        var maxReconnectAttempts = 5;
+        var reconnectDelay = 2000;
+
+        function connectWebSocket() {
+            console.log("正在建立WebSocket连接...");
+            ws_hdl = new WebSocket(ws_url);
+            
+            ws_hdl.onopen = function () {
+                console.log("房间长连接建立成功");
+                reconnectAttempts = 0;
+                startHeartbeat();
+            }
+            
+            ws_hdl.onclose = function () {
+                console.log("房间长连接断开");
+                clearInterval(heartbeatInterval);
+                if (reconnectAttempts < maxReconnectAttempts) {
+                    reconnectAttempts++;
+                    console.log("尝试重连... (" + reconnectAttempts + "/" + maxReconnectAttempts + ")");
+                    setTimeout(connectWebSocket, reconnectDelay);
+                } else {
+                    alert("网络连接已断开，请刷新页面重新连接");
+                }
+            }
+            
+            ws_hdl.onerror = function () {
+                console.log("房间长连接出错");
+            }
+            
+            ws_hdl.onmessage = function (evt) {
+                //1. 在收到room_ready之后进行房间的初始化
+                //  1. 将房间信息保存起来
+                var info = JSON.parse(evt.data);
+                console.log("收到消息: " + JSON.stringify(info));
+                if (info.optype == "room_ready") {
+                    room_info = info;
+                    // 判断是否是AI对战房间（black_id为0表示AI）
+                    var is_ai_game = (room_info.black_id == 0);
+                    // 白棋先手，所以如果是白棋，就是己方走棋
+                    is_me = room_info.uid == room_info.white_id ? true : false;
+                    set_screen(is_me);
+                    initGame();
+                } else if (info.optype == "put_chess") {
+                    console.log("put_chess" + evt.data);
+                    //2. 走棋操作
+                    //  3. 收到走棋消息，进行棋子绘制
+                    if (info.result == false) {
+                        alert(info.reason);
+                        return;
+                    }
+                    
+                    // 判断是否是AI对战
+                    var is_ai_game = (room_info.black_id == 0);
+                    
+                    //当前走棋的用户id
+                    var current_uid = info.uid;
+                    
+                    // 绘制棋子的颜色，应该根据当前下棋角色的颜色确定
+                    // 白棋（white_id）为白子，黑棋（black_id）为黑子
+                    // AI的uid为0，对应黑棋
+                    var isWhite;
+                    if (current_uid == 0) {
+                        // AI走棋，AI是黑棋
+                        isWhite = false;
+                    } else {
+                        isWhite = current_uid == room_info.white_id ? true : false;
+                    }
+                    
+                    //绘制棋子
+                    if (info.row != -1 && info.col != -1) {
+                        console.log("绘制棋子: row=" + info.row + ", col=" + info.col + ", isWhite=" + isWhite);
+                        // 注意：服务器返回的row和col与前端的坐标系可能不同
+                        // 前端的oneStep函数期望的参数是(col, row)，而服务器返回的是(row, col)
+                        oneStep(info.col, info.row, isWhite);
+                        //设置棋盘信息
+                        chessBoard[info.row][info.col] = isWhite ? 1 : 2; // 1表示白棋，2表示黑棋
+                        console.log("棋盘状态: chessBoard[" + info.row + "][" + info.col + "] = " + chessBoard[info.row][info.col]);
+                    }
+                    
+                    // 判断接下来轮到谁走棋
+                    // 如果当前是AI对战，且游戏未结束
+                    if (is_ai_game && info.winner == 0) {
+                        // AI对战模式下，玩家是白棋，AI是黑棋
+                        // 白棋先手，然后轮流走棋
+                        // 如果刚才是AI走的（uid=0），那么接下来轮到玩家
+                        // 如果刚才是玩家走的（uid=room_info.uid），那么接下来轮到AI
+                        if (current_uid == 0) {
+                            // AI刚走完，轮到玩家
+                            is_me = true;
+                        } else if (current_uid == room_info.uid) {
+                            // 玩家刚走完，轮到AI
+                            is_me = false;
+                        }
+                    } else {
+                        // 普通对战模式
+                        // 当前走棋的用户id，与我自己的用户id相同，就是我自己走棋，走棋之后，就轮到对方了
+                        is_me = current_uid == room_info.uid ? false : true;
+                    }
+                    
+                    set_screen(is_me);
+                    
+                    //是否有胜利者
+                    if (info.winner == 0) {
+                        return;
+                    }
+                    var screen_div = document.getElementById("screen");
+                    if (room_info.uid == info.winner) {
+                        screen_div.innerHTML = info.reason;
+                    } else if (info.winner == 0) {
+                        // AI获胜
+                        screen_div.innerHTML = "AI获胜，你输了";
+                    } else {
+                        screen_div.innerHTML = "你输了";
+                    }
+
+                    var chess_area_div = document.getElementById("chess_area");
+                    var button_div = document.createElement("div");
+                    button_div.innerHTML = "返回大厅";
+                    button_div.onclick = function () {
+                        ws_hdl.close();
+                        location.replace("/game_hall.html");
+                    }
+                    chess_area_div.appendChild(button_div);
+                } else if (info.optype == "chat") {
+                    //收到一条消息，判断result，如果为true则渲染一条消息到显示框中
+                    if (info.result == false) {
+                        alert(info.reason);
+                        return;
+                    }
+                    var msg_div = document.createElement("p");
+                    msg_div.innerHTML = info.message;
+                    if (info.uid == room_info.uid) {
+                        msg_div.setAttribute("id", "self_msg");
+                    } else {
+                        msg_div.setAttribute("id", "peer_msg");
+                    }
+                    var br_div = document.createElement("br");
+                    var msg_show_div = document.getElementById("chat_show");
+                    msg_show_div.appendChild(msg_div);
+                    msg_show_div.appendChild(br_div);
+                    document.getElementById("chat_input").value = "";
+                } else if (info.optype == "heartbeat") {
+                    console.log("收到心跳响应");
+                }
+            }
+        }
+
+        var heartbeatInterval;
+        function startHeartbeat() {
+            console.log("开始心跳检测");
+            heartbeatInterval = setInterval(function() {
+                if (ws_hdl && ws_hdl.readyState === WebSocket.OPEN) {
+                    ws_hdl.send(JSON.stringify({ optype: "heartbeat" }));
+                    console.log("发送心跳");
+                }
+            }, 10000); // 每10秒发送一次心跳
+        }
+
+        // 初始化连接
+        connectWebSocket();
 
         var room_info = null;//用于保存房间信息 
         var is_me;
@@ -105,7 +266,8 @@
             context.beginPath();
             context.arc(15 + i * 30, 15 + j * 30, 13, 0, 2 * Math.PI);
             context.closePath();
-            var gradient = context.createRadialGradient(15 + i * 30 + 2, 15 + j * 30 - 2, 13, 15 + i * 30 + 2, 15 + j * 30 - 2, 0);
+            // 修正渐变坐标，使用不同的起点和终点
+            var gradient = context.createRadialGradient(15 + i * 30, 15 + j * 30, 13, 15 + i * 30 + 5, 15 + j * 30 - 5, 0);
             // 区分黑白子
             if (!isWhite) {
                 gradient.addColorStop(0, "#0A0A0A");
@@ -153,18 +315,6 @@
             console.log("click:" + JSON.stringify(chess_info));
         }
 
-        window.onbeforeunload = function () {
-            ws_hdl.close();
-        }
-        ws_hdl.onopen = function () {
-            console.log("房间长连接建立成功");
-        }
-        ws_hdl.onclose = function () {
-            console.log("房间长连接断开");
-        }
-        ws_hdl.onerror = function () {
-            console.log("房间长连接出错");
-        }
         function set_screen(me) {
             var screen_div = document.getElementById("screen");
             if (me) {
@@ -173,71 +323,10 @@
                 screen_div.innerHTML = "轮到对方走棋...";
             }
         }
-        ws_hdl.onmessage = function (evt) {
-            //1. 在收到room_ready之后进行房间的初始化
-            //  1. 将房间信息保存起来
-            var info = JSON.parse(evt.data);
-            console.log(JSON.stringify(info));
-            if (info.optype == "room_ready") {
-                room_info = info;
-                is_me = room_info.uid == room_info.white_id ? true : false;
-                set_screen(is_me);
-                initGame();
-            } else if (info.optype == "put_chess") {
-                console.log("put_chess" + evt.data);
-                //2. 走棋操作
-                //  3. 收到走棋消息，进行棋子绘制
-                if (info.result == false) {
-                    alert(info.reason);
-                    return;
-                }
-                //当前走棋的用户id，与我自己的用户id相同，就是我自己走棋，走棋之后，就轮到对方了
-                is_me = info.uid == room_info.uid ? false : true;
-                //绘制棋子的颜色，应该根据当前下棋角色的颜色确定
-                isWhite = info.uid == room_info.white_id ? true : false;
-                //绘制棋子
-                if (info.row != -1 && info.col != -1) {
-                    oneStep(info.col, info.row, isWhite);
-                    //设置棋盘信息
-                    chessBoard[info.row][info.col] = 1;
-                }
-                //是否有胜利者
-                if (info.winner == 0) {
-                    return;
-                }
-                var screen_div = document.getElementById("screen");
-                if (room_info.uid == info.winner) {
-                    screen_div.innerHTML = info.reason;
-                } else {
-                    screen_div.innerHTML = "你输了";
-                }
-
-                var chess_area_div = document.getElementById("chess_area");
-                var button_div = document.createElement("div");
-                button_div.innerHTML = "返回大厅";
-                button_div.onclick = function () {
-                    ws_hdl.close();
-                    location.replace("/game_hall.html");
-                }
-                chess_area_div.appendChild(button_div);
-            } else if (info.optype == "chat") {
-                //收到一条消息，判断result，如果为true则渲染一条消息到显示框中
-                if (info.result == false) {
-                    alert(info.reason);
-                    return;
-                }
-                var msg_div = document.createElement("p");
-                msg_div.innerHTML = info.message;
-                if (info.uid == room_info.uid) {
-                    msg_div.setAttribute("id", "self_msg");
-                } else {
-                    msg_div.setAttribute("id", "peer_msg");
-                }
-                var br_div = document.createElement("br");
-                var msg_show_div = document.getElementById("chat_show");
-                msg_show_div.appendChild(msg_div);
-                msg_show_div.appendChild(br_div);
-                document.getElementById("chat_input").value = "";
+        
+        window.onbeforeunload = function () {
+            if (ws_hdl) {
+                ws_hdl.close();
             }
         }
         //3. 聊天动作

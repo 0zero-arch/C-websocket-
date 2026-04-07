@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>五子棋AI功能架构图</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid@10.4.0/dist/mermaid.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f5f5f5;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background-color: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 0 20px rgba(0,0,0,0.1);
+        }
+        h1 {
+            text-align: center;
+            color: #333;
+            margin-bottom: 30px;
+        }
+        .mermaid {
+            width: 100%;
+            overflow-x: auto;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>五子棋AI功能架构图</h1>
+        <div class="mermaid">
+            graph TD
+                subgraph 前端层
+                    A[游戏大厅<br>game_hall.html] --> |选择难度| B[游戏房间<br>game_room.html]
+                    B --> |显示AI落子| C[Canvas绘制]
+                end
+                
+                subgraph 服务器层
+                    D[GobangServer<br>server.hpp] --> |处理AI对战请求| E[GobangServerWithAI<br>server.hpp]
+                    E --> |触发AI走棋| F[handleAIMove<br>server.hpp]
+                    E --> |智能匹配| G[AI匹配系统<br>ai_matcher.hpp]
+                end
+                
+                subgraph AI核心层
+                    H[GobangAI<br>ai_opponent.hpp] --> |计算最优着法| I[getMove<br>ai_opponent.hpp]
+                    I --> |评估棋盘| J[evaluateBoard<br>ai_opponent.hpp]
+                    J --> |极小极大搜索| K[minimax<br>ai_opponent.hpp]
+                    K --> |评估位置| L[evaluatePosition<br>ai_opponent.hpp]
+                    G --> |提取特征| M[extract_features<br>ai_matcher.hpp]
+                    G --> |计算匹配度| N[calculate_similarity<br>ai_matcher.hpp]
+                end
+                
+                subgraph 数据层
+                    O[MySQL数据库] --> |存储玩家统计| P[player_stats表]
+                    O --> |存储游戏记录| Q[game_records表]
+                    R[Redis] --> |在线用户管理| S[OnlineUser<br>online.hpp]
+                end
+                
+                B <--> |WebSocket| D
+                F --> |调用| H
+                H --> |返回着法| F
+                F --> |广播消息| B
+                G --> |查询数据| O
+                E --> |更新数据| O
+            
+            style A fill:#f9f,stroke:#333,stroke-width:2px
+            style B fill:#bbf,stroke:#333,stroke-width:2px
+            style C fill:#bfb,stroke:#333,stroke-width:2px
+            style D fill:#f9f,stroke:#333,stroke-width:2px
+            style E fill:#bbf,stroke:#333,stroke-width:2px
+            style F fill:#bfb,stroke:#333,stroke-width:2px
+            style G fill:#ffb,stroke:#333,stroke-width:2px
+            style H fill:#f9f,stroke:#333,stroke-width:2px
+            style I fill:#bbf,stroke:#333,stroke-width:2px
+            style J fill:#bfb,stroke:#333,stroke-width:2px
+            style K fill:#ffb,stroke:#333,stroke-width:2px
+            style L fill:#f9f,stroke:#333,stroke-width:2px
+            style M fill:#bbf,stroke:#333,stroke-width:2px
+            style N fill:#bfb,stroke:#333,stroke-width:2px
+            style O fill:#ffb,stroke:#333,stroke-width:2px
+            style P fill:#f9f,stroke:#333,stroke-width:2px
+            style Q fill:#bbf,stroke:#333,stroke-width:2px
+            style R fill:#bfb,stroke:#333,stroke-width:2px
+            style S fill:#ffb,stroke:#333,stroke-width:2px
+        </div>
+    </div>
+    <script>
+        mermaid.initialize({
+            startOnLoad: true,
+            theme: 'default'
+        });
+    </script>
+</body>
+</html>

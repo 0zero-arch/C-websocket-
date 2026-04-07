@@ -7,6 +7,134 @@
     <title>游戏大厅</title>
     <link rel="stylesheet" href="./css/common.css">
     <link rel="stylesheet" href="./css/game_hall.css">
+    <style>
+        /* AI对战相关样式 */
+        .button-container {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            margin-top: 20px;
+        }
+        
+        #ai-match-button {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 15px 30px;
+            border-radius: 25px;
+            cursor: pointer;
+            font-size: 18px;
+            text-align: center;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
+        }
+        
+        #ai-match-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px rgba(102, 126, 234, 0.6);
+        }
+        
+        #difficulty-selector {
+            background: white;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+        
+        #difficulty-selector label {
+            display: block;
+            margin-bottom: 10px;
+            font-size: 16px;
+            color: #333;
+        }
+        
+        #difficulty {
+            width: 100%;
+            padding: 10px;
+            font-size: 16px;
+            border: 2px solid #ddd;
+            border-radius: 8px;
+            margin-bottom: 15px;
+            cursor: pointer;
+        }
+        
+        .ai-buttons {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+        }
+        
+        .ai-buttons button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: all 0.3s ease;
+        }
+        
+        #start-ai-game {
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+            color: white;
+        }
+        
+        #start-ai-game:hover {
+            transform: scale(1.05);
+        }
+        
+        #cancel-ai-game {
+            background: #f0f0f0;
+            color: #666;
+        }
+        
+        #cancel-ai-game:hover {
+            background: #e0e0e0;
+        }
+        
+        .difficulty-info {
+            margin-top: 10px;
+            padding: 10px;
+            background: #f8f9fa;
+            border-radius: 8px;
+            font-size: 14px;
+            color: #666;
+        }
+        
+        .loading-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.7);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+        }
+        
+        .loading-content {
+            background: white;
+            padding: 40px;
+            border-radius: 20px;
+            text-align: center;
+        }
+        
+        .spinner {
+            width: 50px;
+            height: 50px;
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #667eea;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
+        }
+        
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
 </head>
 <body>
     <div class="nav">网络五子棋对战游戏</div>
@@ -16,24 +144,84 @@
         <div>
             <!-- 展示用户信息 -->
             <div id="screen"></div>
-            <!-- 匹配按钮 -->
-            <div id="match-button">开始匹配</div>
+            
+            <!-- 按钮容器 -->
+            <div class="button-container">
+                <!-- 匹配按钮 -->
+                <div id="match-button">开始匹配</div>
+                
+                <!-- 与AI对战按钮 -->
+                <div id="ai-match-button">与AI对战</div>
+                
+                <!-- 难度选择器 -->
+                <div id="difficulty-selector" style="display: none;">
+                    <label>选择AI难度：</label>
+                    <select id="difficulty">
+                        <option value="1">简单 - 适合新手练习</option>
+                        <option value="2">较易 - 轻松对局</option>
+                        <option value="3" selected>中等 - 势均力敌</option>
+                        <option value="4">较难 - 具有挑战</option>
+                        <option value="5">困难 - 高手对决</option>
+                    </select>
+                    <div class="difficulty-info" id="difficulty-info">
+                        AI搜索深度：3层 | 适合大多数玩家
+                    </div>
+                    <div class="ai-buttons">
+                        <button id="start-ai-game">开始游戏</button>
+                        <button id="cancel-ai-game">取消</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- 加载遮罩 -->
+    <div class="loading-overlay" id="loading-overlay">
+        <div class="loading-content">
+            <div class="spinner"></div>
+            <p>正在创建AI对战房间...</p>
         </div>
     </div>
 
     <script src="./js/jquery.min.js"></script>
     <script>
-        var ws_url = "ws://" + location.host + "/hall";
+        var ws_url = "ws://" + location.host.replace(/:[0-9]+$/, ":8085") + "/hall";
         var ws_hdl = null;
 
         //设置页面close前的处理动作
         window.onbeforeunload = function() {
-            ws_hdl.close();
+            if (ws_hdl) {
+                ws_hdl.close();
+            }
         }
+        
         //按钮有两个状态：没有进行匹配的状态，正在匹配中的状态
         var button_flag = "stop";
-        //点击按钮的事件处理：
+        
+        //获取元素
         var be = document.getElementById("match-button");
+        var ai_be = document.getElementById("ai-match-button");
+        var difficulty_selector = document.getElementById("difficulty-selector");
+        var loading_overlay = document.getElementById("loading-overlay");
+        var difficulty_select = document.getElementById("difficulty");
+        var difficulty_info = document.getElementById("difficulty-info");
+        
+        //难度说明映射
+        var difficulty_descriptions = {
+            1: "AI搜索深度：1层 | 适合新手练习，轻松入门",
+            2: "AI搜索深度：2层 | 轻松对局，适合初学者",
+            3: "AI搜索深度：3层 | 势均力敌，适合大多数玩家",
+            4: "AI搜索深度：4层 | 具有挑战，适合进阶玩家",
+            5: "AI搜索深度：5层 | 高手对决，极具挑战性"
+        };
+        
+        //难度选择变化时更新说明
+        difficulty_select.onchange = function() {
+            var level = this.value;
+            difficulty_info.textContent = difficulty_descriptions[level];
+        };
+        
+        //点击开始匹配按钮的事件处理
         be.onclick = function() {
             if (button_flag == "stop") {
                 //1. 没有进行匹配的状态下点击按钮，发送对战匹配请求
@@ -41,7 +229,7 @@
                     optype: "match_start"
                 }
                 ws_hdl.send(JSON.stringify(req_json));
-            }else {
+            } else {
                 //2. 正在匹配中的状态下点击按钮，发送停止对战匹配请求
                 var req_json = {
                     optype: "match_stop"
@@ -49,6 +237,38 @@
                 ws_hdl.send(JSON.stringify(req_json));
             }
         }
+        
+        //点击与AI对战按钮
+        ai_be.onclick = function() {
+            // 显示难度选择器，隐藏其他按钮
+            difficulty_selector.style.display = "block";
+            ai_be.style.display = "none";
+            be.style.display = "none";
+        }
+        
+        //开始AI游戏
+        document.getElementById("start-ai-game").onclick = function() {
+            var difficulty = parseInt(difficulty_select.value);
+            var req_json = {
+                optype: "play_with_ai",
+                difficulty: difficulty
+            }
+            
+            // 显示加载动画
+            loading_overlay.style.display = "flex";
+            
+            // 发送请求
+            //这里显示stll in connection status
+            ws_hdl.send(JSON.stringify(req_json));
+        }
+        
+        //取消AI游戏
+        document.getElementById("cancel-ai-game").onclick = function() {
+            difficulty_selector.style.display = "none";
+            ai_be.style.display = "block";
+            be.style.display = "block";
+        }
+        
         function get_user_info() {
             $.ajax({
                 url: "/info",
@@ -71,44 +291,72 @@
                 }
             })
         }
+        
         function ws_onopen() {
             console.log("websocket onopen");
         }
+        
         function ws_onclose() {
-            console.log("websocket onopen");
+            console.log("websocket onclose");
         }
+        
         function ws_onerror() {
-            console.log("websocket onopen");
+            console.log("websocket onerror");
         }
+        
         function ws_onmessage(evt) {
             var rsp_json = JSON.parse(evt.data);
+            
+            // 隐藏加载动画
+            loading_overlay.style.display = "none";
+            
             if (rsp_json.result == false) {
-                alert(evt.data);
-                location.replace("/login.html");
+                alert("错误：" + (rsp_json.reason || "未知错误"));
+                if (rsp_json.reason && rsp_json.reason.includes("登录")) {
+                    location.replace("/login.html");
+                }
                 return;
             }
+            
             if (rsp_json["optype"] == "hall_ready") {
-                alert("游戏大厅连接建立成功！");
-            }else if (rsp_json["optype"] == "match_success") {
+                console.log("游戏大厅连接建立成功！");
+            } else if (rsp_json["optype"] == "match_success") {
                 //对战匹配成功
                 alert("对战匹配成功，进入游戏房间！");
                 location.replace("/game_room.html");
-            }else if (rsp_json["optype"] == "match_start") {
+            } else if (rsp_json["optype"] == "match_start") {
                 console.log("玩家已经加入匹配队列");
                 button_flag = "start";
                 be.innerHTML = "匹配中....点击按钮停止匹配!";
+                be.style.background = "linear-gradient(135deg, #f093fb 0%, #f5576c 100%)";
                 return;
-            }else if (rsp_json["optype"] == "match_stop"){
+            } else if (rsp_json["optype"] == "match_stop") {
                 console.log("玩家已经移除匹配队列");
                 button_flag = "stop";
                 be.innerHTML = "开始匹配";
+                be.style.background = ""; // 恢复默认样式
                 return;
-            }else {
-                alert(evt.data);
-                location.replace("/login.html");
+            } else if (rsp_json["optype"] == "play_with_ai") {
+                // AI对战请求响应
+                if (rsp_json.result == true) {
+                    console.log("AI对战房间创建成功，房间ID：" + rsp_json.room_id);
+                    var difficulty_text = difficulty_select.options[difficulty_select.selectedIndex].text;
+                    alert("AI对战开始！\n难度：" + difficulty_text + "\n房间ID：" + rsp_json.room_id);
+                    location.replace("/game_room.html");
+                } else {
+                    alert("创建AI对战房间失败：" + (rsp_json.reason || "未知错误"));
+                    // 恢复按钮显示
+                    difficulty_selector.style.display = "none";
+                    ai_be.style.display = "block";
+                    be.style.display = "block";
+                }
+                return;
+            } else {
+                console.log("收到未知消息：", rsp_json);
                 return;
             }
         }
+        
         get_user_info();
     </script>
 </body>

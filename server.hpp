@@ -7,6 +7,8 @@
 #include "session.hpp"
 #include "util.hpp"
 #include "Redis.hpp"         //添加redis封装类
+#include <thread>            // 多线程支持
+#include <chrono>            // 时间支持
 #define WWWROOT "./wwwroot/" // 客户端访问根目录
 #include "ai_matcher.hpp"
 #include "ai_opponent.hpp"
@@ -378,6 +380,7 @@ private:
     }
     void wsclose_callback(websocketpp::connection_hdl hdl)
     {
+        DLOG("websocket链接断开，进入回调函数");    
         // websocket链接断开前的处理
         wsserver_t::connection_ptr conn = _wssrv.get_con_from_hdl(hdl);
         websocketpp::http::parser::request req = conn->get_request();
@@ -433,8 +436,8 @@ private:
         resp_json["result"] = false;
         return ws_resp(conn, resp_json);
     }
-    private:
-    void wsmsg_game_room(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg)
+    protected:
+    virtual void wsmsg_game_room(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg)
     {
         Json::Value resp_json;
         // 1.获取客户端session,识别客户端身份
@@ -468,10 +471,18 @@ private:
         }
         DLOG("房间：收到房间请求，开始处理...");
         // 4.通过房间模块进行消息请求的处理
+        if (req_json["optype"].asString() == "heartbeat") {
+            // 处理心跳请求
+            Json::Value resp_json;
+            resp_json["optype"] = "heartbeat";
+            resp_json["result"] = true;
+            ws_resp(conn, resp_json);
+            return;
+        }
         return rp->handle_request(req_json);
     }
     //
-    void wsmsg_callback(websocketpp::connection_hdl hdl, wsserver_t::message_ptr msg)
+    virtual void wsmsg_callback(websocketpp::connection_hdl hdl, wsserver_t::message_ptr msg)
     {
         // websocket长链接通信处理
         wsserver_t::connection_ptr conn = _wssrv.get_con_from_hdl(hdl);
@@ -548,6 +559,8 @@ public:
     
     // 重写匹配处理函数
     void wsmsg_game_hall(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg) override {
+        // 处理大厅请求
+        DLOG("大厅：收到大厅请求，开始处理...");
         Json::Value resp_json;
         session_ptr ssp = get_session_by_cookie(conn);
         if (ssp.get() == nullptr) return;
@@ -588,6 +601,7 @@ public:
             return ws_resp(conn, resp_json);
         }
         else if (req_json["optype"].asString() == "play_with_ai") {
+            DLOG("后端建立与AI对战房间");
             // 新功能: 与AI对战
             int difficulty = req_json.get("difficulty", 3).asInt();
             // 确保难度在有效范围内
@@ -597,6 +611,7 @@ public:
             
             if (rp.get() != nullptr) {
                 _ai_opponents[rp->id()] = GobangAI(difficulty);
+                DLOG("创建一个房间和ai对象的映射");
                 resp_json["optype"] = "play_with_ai";
                 resp_json["result"] = true;
                 resp_json["room_id"] = (Json::UInt64)rp->id();
@@ -644,18 +659,29 @@ public:
     
     // AI出招处理
     void handleAIMove(uint64_t room_id) {
+        DLOG("AI走棋：开始处理，room_id=%llu", room_id);
+        
         auto it = _ai_opponents.find(room_id);
-        if (it == _ai_opponents.end()) return;
+        if (it == _ai_opponents.end()) {
+            DLOG("AI走棋：未找到AI对手，room_id=%llu", room_id);
+            return;
+        }
         
         room_ptr rp = _rm.get_room_by_rid(room_id);
-        if (rp.get() == nullptr) return;
+        if (rp.get() == nullptr) {
+            DLOG("AI走棋：未找到房间，room_id=%llu", room_id);
+            return;
+        }
         
         // 获取当前棋盘
-        auto board = rp->getBoard(); // 需要在room类中添加此方法
+        DLOG("AI走棋：获取当前棋盘状态");
+        auto board = rp->getBoard();
         it->second.setBoard(board);
         
         // AI计算最优着法
+        DLOG("AI走棋：开始计算最优着法");
         auto [ai_row, ai_col] = it->second.getMove();
+        DLOG("AI走棋：计算完成，AI选择位置(row,col)=(%d,%d)", ai_row, ai_col);
         
         // 构造AI着法请求
         Json::Value ai_move;
@@ -664,10 +690,97 @@ public:
         ai_move["uid"] = 0; // AI玩家ID
         ai_move["row"] = ai_row;
         ai_move["col"] = ai_col;
+        DLOG("AI走棋：构造走棋请求，room_id=%llu, uid=0, row=%d, col=%d", 
+              room_id, ai_row, ai_col);
         
         // 直接调用房间处理
+        DLOG("AI走棋：调用房间处理走棋请求");
         rp->handle_request(ai_move);
+        DLOG("AI走棋：处理完成");
     }
+    
+    // 重写房间消息处理函数，添加AI对战支持
+    void wsmsg_game_room(wsserver_t::connection_ptr conn, wsserver_t::message_ptr msg) {
+        //
+        DLOG("=== 进入子类 wsmsg_game_room（AI版本）===");  // 这行最重要，可以帮助我们确认是否调用了子类的函数
+        Json::Value resp_json;
+        // 1.获取客户端session,识别客户端身份
+        session_ptr ssp = get_session_by_cookie(conn);
+        if (ssp.get() == nullptr)
+        {
+            DLOG("房间-没有找到会话信息");
+            return;
+        }
+        // 2.获取客户端房间信息
+        room_ptr rp = _rm.get_room_by_uid(ssp->get_user());
+        if (rp.get() == nullptr)
+        {
+            resp_json["optype"] = "unknow";
+            resp_json["reason"] = "没有找到玩家的房间信息";
+            resp_json["result"] = false;
+            DLOG("房间-没有找到玩家房间信息");
+            return ws_resp(conn, resp_json);
+        }
+        // 3.对消息进行反序列化
+        Json::Value req_json;
+        std::string req_body = msg->get_payload();
+        bool ret = json_util::unserialize(req_body, req_json);
+        if (ret == false)
+        {
+            resp_json["optype"] = "unknow";
+            resp_json["reason"] = "请求解析失败";
+            resp_json["result"] = false;
+            DLOG("房间-反序列化请求失败");
+            return ws_resp(conn, resp_json);
+        }
+        DLOG("房间：收到房间请求，optype=%s, room_id=%llu, uid=%llu", 
+              req_json["optype"].asString().c_str(), 
+              req_json["room_id"].asUInt64(), 
+              req_json["uid"].asUInt64());
+        
+        // 4.通过房间模块进行消息请求的处理
+        if (req_json["optype"].asString() == "heartbeat") {
+            // 处理心跳请求
+            Json::Value resp_json;
+            resp_json["optype"] = "heartbeat";
+            resp_json["result"] = true;
+            ws_resp(conn, resp_json);
+            return;
+        }
+        rp->handle_request(req_json);
+        
+        DLOG("ai核心接口数据");
+        //WebSocket连接在创建AI房间后3秒就断了，
+        //但后端还在继续处理走棋请求，这些请求无法送达前端。
+        // 5.如果是走棋请求且该房间是AI对战房间，触发AI走棋
+        if (req_json["optype"].asString() == "put_chess") {
+            uint64_t room_id = rp->id();
+            uint64_t uid = req_json["uid"].asUInt64();
+            int row = req_json["row"].asInt();
+            int col = req_json["col"].asInt();
+            DLOG("房间：收到走棋请求，room_id=%llu, uid=%llu, row=%d, col=%d", 
+                  room_id, uid, row, col);
+            
+            auto it = _ai_opponents.find(room_id);
+            if (it != _ai_opponents.end()) {
+                DLOG("房间：检测到AI对战房间，准备触发AI走棋");
+                // 检查游戏是否结束
+                // 获取房间状态，如果游戏未结束，触发AI走棋
+                // 使用异步延迟，让玩家的走棋消息先广播出去
+                std::thread([this, room_id]() {
+                    // 延迟500ms，确保玩家走棋消息先广播
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                    DLOG("线程：开始处理AI走棋，room_id=%llu", room_id);
+                    this->handleAIMove(room_id);
+                }).detach();
+            } else {
+                DLOG("房间：不是AI对战房间，跳过AI走棋");
+            }
+        }
+    }
+
+
+    
 };
 
 #endif
