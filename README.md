@@ -58,7 +58,7 @@
 ## 三、六维管理能力实战
 ### 1. 成就导向 —— 定义量化目标
 #### 动作
-优化前，定下3个可衡量的KPI：
+优化前，定下4个可衡量的KPI：
 
 ```markdown
 ## 项目KPI
@@ -66,11 +66,343 @@
 1. **响应速度**：AI走一步从 4~5秒 → 0.5秒以内
 2. **AI胜率**：中等难度从 30% → 70%以上
 3. **开发周期**：2周内完成AI集成并上线
+4. **并发能力**: 测出最大QPS值
 ```
 
 在实际项目运行的过程中发现了一个问题：在绘棋盘的时候先绘制黄色背景的，过了一会又加载成图片背景的。如果说用户在加载图片结束后才下棋（白棋）是能正确下棋的，此时的问题是ai不能正确下棋，这是其他模块的问题；但是如果说用户在黄色背景的时候下棋，则一会会将这个棋子的颜色变为透明色，这显然是不符合成就导向的。因此需要采取一定的方案。
 
 另一个点事在与ai下棋的过程中的，即使ai获胜，但是并没有提示用户失败，而且能正常下棋，这是不应该的。
+
+##### <font style="color:rgb(15, 17, 21);">使用Artillery压测服务器，测量出最大能抗住多少并发：</font>
+<font style="color:rgb(15, 17, 21);">Artillery 通过模拟</font>**<font style="color:rgb(15, 17, 21);">虚拟用户（Virtual Users, VUs）</font>**<font style="color:rgb(15, 17, 21);"> 来对我们的服务器施加负载。这里在安装的时候太慢了不得不选择更轻量的工具wrk。</font>
+
+<font style="color:rgb(15, 17, 21);">QPS = 83.67</font>
+
+```cpp
+ubuntu@VM-16-8-ubuntu:~$ wrk -t2 -c100 -d30s --latency http://101.35.163.174:8085
+Running 30s test @ http://101.35.163.174:8085
+  2 threads and 100 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   134.96ms  310.36ms   1.99s    89.81%
+    Req/Sec    46.99     47.45   383.00     90.38%
+  Latency Distribution
+     50%    3.27ms
+     75%   25.65ms
+     90%  500.84ms
+     99%    1.50s 
+  2512 requests in 30.02s, 6.17MB read
+  Socket errors: connect 0, read 2511, write 0, timeout 48
+Requests/sec:     83.67
+Transfer/sec:    210.51KB
+
+```
+
+可以看到的是QPS很低，99% 的请求要等 1.5 秒，因此我们的html页面并不具有比较好的并发度。
+
+怎么做？
+
+```plain
+1. 引入连接池，复用数据库/WebSocket 连接
+2. 引入线程池，减少线程创建销毁开销
+3. 前置 Nginx 作为反向代理，处理静态资源和连接缓冲
+```
+
+##### 使用Nginx提升QPS....
+1.下载Nginx(已完成)
+
+2.配置文件
+
+```cpp
+ubuntu@VM-16-8-ubuntu:~$ wrk -t2 -c100 -d30s --latency http://101.35.163.174/
+Running 30s test @ http://101.35.163.174/
+  2 threads and 100 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   309.94ms  355.85ms   1.98s    87.47%
+    Req/Sec    50.00     36.86   535.00     84.39%
+  Latency Distribution
+     50%  234.29ms
+     75%  443.99ms
+     90%  735.97ms
+     99%    1.68s 
+  2966 requests in 30.02s, 7.43MB read
+  Socket errors: connect 0, read 0, write 0, timeout 77
+Requests/sec:     98.81
+Transfer/sec:    253.42KB
+
+```
+
+可以看到QPS提升到了98，嗯提升并不高。为什么？<font style="color:rgb(15, 17, 21);">后端处理能力太弱。</font>
+
+<font style="color:rgb(15, 17, 21);">这里我们先观察QPS性能主要在哪里缺陷。先在代码里加</font>**<font style="color:rgb(15, 17, 21);">请求耗时日志</font>**<font style="color:rgb(15, 17, 21);">，跑一次看每个请求处理多久。如果单个请求 > 50ms，那需要先优化业务逻辑（加缓存、异步化）。如果 < 10ms 但压测延迟高，那就是线程池/连接池问题。</font>
+
+<font style="color:rgb(15, 17, 21);">解决方法：</font>
+
+<font style="color:rgb(15, 17, 21);">方案 1：增加后端实例（最快，最有效）</font>
+
+```cpp
+原来（单实例）：
+请求 → Nginx → [实例1] → 处理慢 → 队列堆积
+
+现在（多实例）：
+请求 → Nginx → [实例1] ┐
+                [实例2] ├→ 并行处理，互不阻塞
+                [实例3] ┘
+```
+
+现象：
+
+```cpp
+ubuntu@VM-16-8-ubuntu:~$ wrk -t2 -c100 -d30s --latency http://101.35.163.174/
+Running 30s test @ http://101.35.163.174/
+  2 threads and 100 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   217.53ms  329.60ms   1.99s    86.70%
+    Req/Sec   104.91    104.27     1.15k    84.32%
+  Latency Distribution
+     50%    3.95ms
+     75%  300.21ms
+     90%  647.09ms
+     99%    1.50s 
+  6262 requests in 30.02s, 7.35MB read
+  Socket errors: connect 0, read 0, write 0, timeout 96
+  Non-2xx or 3xx responses: 3813
+Requests/sec:    208.60
+Transfer/sec:    250.66KB
+
+```
+
+可以看到QPS提升到208，变为原来的两倍。
+
+这里我们使用的是Nginx的一个比较重要的功能就是负载均衡，但是实际上Nginx在处理高并发情况下还有一个比较重要的功能就是静态资源保存。
+
+但是这个方法对于QPS的提升并不高（二三十），性价比不高，因此这里不做~，还是把更多时间留给后端的线程池和连接池技术。
+
+<font style="color:rgb(15, 17, 21);">方案 2：优化后端代码（根本解决）</font>
+
+连接池（Mysql连接池）：使用之后发现qps提升了50,很低，说明wsl工具可能没有携带用户名和密码之类的信息，因此后端没有让mysql联动，因此我们需要再VS下用C++自己写一套压测程序才能真正模拟真实用户的请求报文信息，这样才能将mysql连接池的功能发挥到最大
+
+还有一个方面是我为什么觉得需要自己写一套压测程序：并发主要不是在同时登录和注册上面，真实的并发应该在下棋过程中进行的，因此如果我们不能定制化的话，无法真正解决业务中并发最高的那一块~
+
+压测代码(windows)
+
+```cpp
+#include <iostream>
+#include <thread>
+#include <vector>
+#include <atomic>
+#include <chrono>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#pragma comment(lib, "ws2_32.lib")
+
+// 配置
+const char* SERVER_IP = "101.35.163.174";
+const int SERVER_PORT = 80;
+const int THREAD_COUNT = 100;      // 线程数（并发数）
+const int DURATION_SECONDS = 30;    // 持续时间
+const int REQUESTS_PER_SECOND = 200; // 每个线程的目标 QPS（可选）
+
+// 统计
+std::atomic<long long> total_requests{ 0 };
+std::atomic<long long> success_requests{ 0 };
+std::atomic<long long> fail_requests{ 0 };
+std::atomic<long long> total_latency_ms{ 0 };
+
+// HTTP 请求内容（登录请求示例）
+const std::string HTTP_REQUEST =
+"POST /login HTTP/1.1\r\n"
+"Host: 101.35.163.174\r\n"
+"Content-Type: application/x-www-form-urlencoded\r\n"
+"Content-Length: 29\r\n"
+"Connection: keep-alive\r\n"
+"\r\n"
+"username=test&password=123456";
+
+// 发送 HTTP 请求并测量延迟
+bool sendHttpRequest(const std::string& request, long long& latency_ms) {
+    auto start = std::chrono::steady_clock::now();
+
+    // 1. 创建 socket
+    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == INVALID_SOCKET) {
+        return false;
+    }
+
+    // 2. 连接服务器
+    sockaddr_in serverAddr;
+    serverAddr.sin_family = AF_INET;
+    serverAddr.sin_port = htons(SERVER_PORT);
+    inet_pton(AF_INET, SERVER_IP, &serverAddr.sin_addr);
+
+    if (connect(sock, (sockaddr*)&serverAddr, sizeof(serverAddr)) == SOCKET_ERROR) {
+        closesocket(sock);
+        return false;
+    }
+
+    // 3. 发送请求
+    if (send(sock, request.c_str(), request.length(), 0) == SOCKET_ERROR) {
+        closesocket(sock);
+        return false;
+    }
+
+    // 4. 接收响应（简单读，不解析）
+    char buffer[4096];
+    int received = recv(sock, buffer, sizeof(buffer) - 1, 0);
+
+    auto end = std::chrono::steady_clock::now();
+    latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+
+    closesocket(sock);
+
+    return received > 0;
+}
+
+// 工作线程函数
+void worker(int thread_id, std::atomic<bool>& stop_flag) {
+    long long local_total = 0;
+    long long local_success = 0;
+    long long local_fail = 0;
+    long long local_latency_sum = 0;
+
+    while (!stop_flag.load()) {
+        long long latency_ms;
+        bool ok = sendHttpRequest(HTTP_REQUEST, latency_ms);
+
+        local_total++;
+        if (ok) {
+            local_success++;
+            local_latency_sum += latency_ms;
+        }
+        else {
+            local_fail++;
+        }
+
+        // 控制发送频率（避免打爆）
+        // std::this_thread::sleep_for(std::chrono::milliseconds(1000 / REQUESTS_PER_SECOND));
+    }
+
+    // 累加到全局统计
+    total_requests += local_total;
+    success_requests += local_success;
+    fail_requests += local_fail;
+    total_latency_ms += local_latency_sum;
+}
+
+int main() {
+    // 初始化 Winsock
+    WSADATA wsaData;
+    WSAStartup(MAKEWORD(2, 2), &wsaData);
+
+    std::cout << "=== 压测工具 ===" << std::endl;
+    std::cout << "服务器: " << SERVER_IP << ":" << SERVER_PORT << std::endl;
+    std::cout << "线程数: " << THREAD_COUNT << std::endl;
+    std::cout << "持续时间: " << DURATION_SECONDS << " 秒" << std::endl;
+    std::cout << "=================" << std::endl;
+
+    std::atomic<bool> stop_flag{ false };
+    std::vector<std::thread> threads;
+
+    // 启动所有线程
+    auto start_time = std::chrono::steady_clock::now();
+    for (int i = 0; i < THREAD_COUNT; ++i) {
+        threads.emplace_back(worker, i, std::ref(stop_flag));
+    }
+
+    // 等待指定时间
+    std::this_thread::sleep_for(std::chrono::seconds(DURATION_SECONDS));
+    stop_flag.store(true);
+
+    // 等待所有线程结束
+    for (auto& t : threads) {
+        t.join();
+    }
+
+    auto end_time = std::chrono::steady_clock::now();
+    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+    double elapsed_sec = elapsed_ms / 1000.0;
+
+    // 输出统计
+    long long total = total_requests.load();
+    long long success = success_requests.load();
+    long long fail = fail_requests.load();
+    long long total_lat = total_latency_ms.load();
+
+    double qps = total / elapsed_sec;
+    double avg_latency = (success > 0) ? (double)total_lat / success : 0;
+
+    std::cout << "\n=== 压测结果 ===" << std::endl;
+    std::cout << "总请求数: " << total << std::endl;
+    std::cout << "成功: " << success << std::endl;
+    std::cout << "失败: " << fail << std::endl;
+    std::cout << "QPS: " << qps << std::endl;
+    std::cout << "平均延迟: " << avg_latency << " ms" << std::endl;
+    std::cout << "=================" << std::endl;
+
+    WSACleanup();
+    return 0;
+}
+```
+
+在运行之后，后端服务器卡在了server.hpp  114行
+
+```cpp
+DLOG("反序列化登录信息失败");   //压力测试卡在这一行
+```
+
+**<font style="color:rgb(15, 17, 21);">发现是后端期望的是 JSON 格式的请求体</font>**<font style="color:rgb(15, 17, 21);">，但压测工具发送的是 </font>`<font style="color:rgb(15, 17, 21);">application/x-www-form-urlencoded</font>`<font style="color:rgb(15, 17, 21);"> 格式。</font>
+
+```cpp
+=== 压测工具 (连接复用版) ===
+服务器: 101.35.163.174:80
+线程数: 10
+持续时间: 30 秒
+=================
+请求内容预览:
+POST /login HTTP/1.1
+Host: 101.35.163.174
+Content-Type: application/json
+Content-Length: 39
+Connection: keep-alive
+
+{"username":"test","password":"123456"}
+
+=== 压测结果 ===
+总请求数: 2144586
+成功: 0
+失败: 2144586
+QPS: 71438.7
+=================
+```
+
+QPS变为7万了？真的假的呀，qps虚高，应该是代码中测量的是发送的。
+
+```cpp
+=== 压测工具 (完整版) ===
+服务器: 101.35.163.174:80
+线程数: 10
+持续时间: 30 秒
+=================
+
+=== 压测结果 ===
+总请求数: 9103
+成功: 0
+失败: 9103
+QPS: 302.959
+=================
+
+```
+
+完美，我们通过Nginx和mysql连接池已经将QPS从80多优化到了300+，这对于登录和注册已经完全可以了，后续我们主要对于落子操作做并发处理，并在此引入线程池进行QPS的提升。
+
+引入之后有一个端口的问题哈，Nginx和websocket的端口问题，明天再写吧~
+
+
+
+线程池
+
+
 
 ### 2. 概念性思维 —— 抽象问题本质
 #### 动作
@@ -84,9 +416,7 @@
 
 
 #### 选型决策逻辑
-markdown
-
-**复制****下载**
+****
 
 ```plain
 ## 决策因素权重
@@ -102,10 +432,6 @@ markdown
 ```
 
 #### 代码体现
-cpp
-
-**复制****下载**
-
 ```plain
 // 清晰的模块划分，体现抽象思维
 namespace Gobang {
@@ -444,8 +770,6 @@ python3 scripts/analyze_results.py result_*.json
 ### 6. 好奇心 —— 学习与复盘
 #### 学习记录
 ##### 学习内容1：Alpha-Beta剪枝原理
-markdown
-
 **复制****下载**
 
 ```plain
@@ -463,10 +787,6 @@ markdown
 ```
 
 ##### 学习内容2：BP神经网络基础
-markdown
-
-**复制****下载**
-
 ```plain
 ## BP神经网络学习笔记
 
@@ -484,10 +804,16 @@ markdown
 | 棋力上限 | 搜索深度决定 | 数据质量决定 |
 ```
 
-#### 未来改进方向文档
-markdown
+**学习内容3：引入agent给用户提示以及原因**
 
-**复制****下载**
+
+
+**学习内容4：保存下棋记录数据，给用户复盘agent同步分析**
+
+#### 未来改进方向文档
+
+
+****
 
 ```plain
 # 未来优化方向
@@ -786,7 +1112,7 @@ f2a3b4c docs: 添加项目KPI定义（成就导向）
 | 文档版本 | v1.0 |
 | 创建日期 | 2026-04-06 |
 | 最后更新 | 2026-04-06 |
-| 维护者 | [lxh] |
+| 维护者 | [你的名字] |
 | 相关项目 | online_gobang |
 
 

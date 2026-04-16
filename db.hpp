@@ -4,12 +4,12 @@
 #include <mutex>    //锁,应该是要处理并发问题，多线程
 #include <cassert>  //c语言下的断言机制引入
 #include "Redis.hpp"
+#include "mysql_pool.hpp"
 // 创建user_table类， 该类的作⽤是负责通过 MySQL 接⼝管理⽤⼾数据。
 class user_table
 {
 private:
-    MYSQL *_mysql;     // mysql操作句柄
-    std::mutex _mutex; // 互斥锁保护数据库的访问操作
+    MySQLPoolPtr _pool; // MySQL连接池
 
 public:
     user_table(const std::string &host,
@@ -18,13 +18,12 @@ public:
                const std::string &dbname,
                uint16_t port = 3306)
     {
-        _mysql = mysql_util::mysql_create(host, username, password, dbname, port);
-        assert(_mysql);
+        _pool = std::make_shared<MySQLPool>(host, username, password, dbname, port);
+        assert(_pool);
     }
     ~user_table()
     {
-        mysql_util::mysql_destroy(_mysql);
-        _mysql = NULL; // 防止野指针
+        // 连接池会在析构时自动关闭
     }
 
     // 注册时新增用户
@@ -34,24 +33,38 @@ public:
         // sprintf(void *buf,char *format,...)
         if (user["password"].isNull() || user["username"].isNull())
         {
-            DLOG("INPUT PASSWORD OR USERNAME"); // 调试级别信息
+            fprintf(stdout, "[MySQL] 用户名或密码为空\n");
             return false;
         }
         // 得到完整sql语句，执行sql语句
         char sql[4096] = {0};
         sprintf(sql, INSERT_USER, user["username"].asCString(), user["password"].asCString());
-        bool ret = mysql_util::mysql_exec(_mysql, sql);
-        if (ret == false)
-        {
-            DLOG("insert user info failed!!\n");
+        
+        // 从连接池获取连接
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            fprintf(stdout, "[MySQL] 获取数据库连接失败\n");
             return false;
         }
-        return true;
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] insert user info failed!!\n");
+        } else {
+            fprintf(stdout, "[MySQL] insert user info success\n");
+        }
+        
+        // 归还连接到连接池
+        _pool->returnConnection(conn);
+        return ret;
     }
 
     // 登录验证，并返回详细的用户信息
     bool login(Json::Value &user)
     {
+        DLOG("模拟压测login start!");
         // 这里使用redis能避免访问数据库，提升登录时的响应速度
         redis_client redis;
         DLOG("使用redis进行登录开始! ");
@@ -77,27 +90,31 @@ public:
         sprintf(sql, LOGIN_USER, user["username"].asCString(), user["password"].asCString());
         // 用户自己处理查询语句
         MYSQL_RES *res = NULL;
-        {
-            // 互斥锁的包赚类
-            // 创建一个unique_lock对象lock ,会自动对_mutex进行加锁
-            // 当lock对象销毁时，会自动解锁
-            std::unique_lock<std::mutex> lock(_mutex);
-
-            // 执行sql语句
-            bool ret = mysql_util::mysql_exec(_mysql, sql);
-            if (ret == false)
-            {
-                DLOG("user login failed!!\n");
-                return false;
-            }
-            // 返回结果集的指针
-            res = mysql_store_result(_mysql);
-            if (res == NULL)
-            {
-                DLOG("have no login user info!!");
-                return false;
-            }
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
+            return false;
         }
+
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] user login failed!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        // 返回结果集的指针
+        res = mysql_store_result(conn);
+        if (res == NULL)
+        {
+            fprintf(stdout, "[MySQL] have no login user info!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        
+        _pool->returnConnection(conn);
+        fprintf(stdout, "[MySQL] login query executed successfully\n");
         int row_num = mysql_num_rows(res); // 行数
         if (row_num != 1)
         {
@@ -131,21 +148,30 @@ public:
         char sql[4096] = {0};
         sprintf(sql, USER_BY_NAME, name.c_str());
         MYSQL_RES *res = NULL; // 结果集的指针
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            bool ret = mysql_util::mysql_exec(_mysql, sql);
-            if (ret == false)
-            {
-                DLOG("get user by name failed!!\n");
-                return false;
-            }
-            res = mysql_store_result(_mysql);
-            if (res == NULL)
-            {
-                DLOG("have no user info!!");
-                return false;
-            }
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
+            return false;
         }
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] get user by name failed!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        res = mysql_store_result(conn);
+        if (res == NULL)
+        {
+            fprintf(stdout, "[MySQL] have no user info!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        
+        _pool->returnConnection(conn);
+        fprintf(stdout, "[MySQL] select by name query executed successfully\n");
         // 通过指向结果集的指针，得到一行的数据
         int row_num = mysql_num_rows(res);
         if (row_num != 1)
@@ -168,7 +194,6 @@ public:
 #define USER_BY_ID "select username,score,total_count,win_count from user where id=%d;"
         // 使用redis缓存优化查询效率
         {
-            std::unique_lock<std::mutex> lock(_mutex);
             redis_client redis;
             auto mp = redis.get_user_info(id);
             if (!mp.empty())
@@ -187,21 +212,30 @@ public:
         char sql[4096] = {0};
         sprintf(sql, USER_BY_ID, id);
         MYSQL_RES *res = NULL; // 结果集的指针
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            bool ret = mysql_util::mysql_exec(_mysql, sql);
-            if (ret == false)
-            {
-                DLOG("get user by id failed!!\n");
-                return false;
-            }
-            res = mysql_store_result(_mysql);
-            if (res == NULL)
-            {
-                DLOG("have no user info!!");
-                return false;
-            }
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
+            return false;
         }
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] get user by id failed!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        res = mysql_store_result(conn);
+        if (res == NULL)
+        {
+            fprintf(stdout, "[MySQL] have no user info!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        
+        _pool->returnConnection(conn);
+        fprintf(stdout, "[MySQL] select by id query executed successfully\n");
         // 通过指向结果集的指针，得到一行的数据
         int row_num = mysql_num_rows(res);
         if (row_num != 1)
@@ -233,16 +267,28 @@ public:
 #define USER_WIN "update user set score=score+30,total_count=total_count+1,win_count=win_count+1 where id=%d;"
         char sql[4096] = {0};
         sprintf(sql, USER_WIN, id);
-        bool ret = mysql_util::mysql_exec(_mysql, sql);
-        if (ret == false)
-        {
-            DLOG("update win user info failed!!\n");
+        
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
             return false;
         }
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] update win user info failed!!\n");
+        } else {
+            fprintf(stdout, "[MySQL] update win user info success\n");
+        }
+        
+        _pool->returnConnection(conn);
+        
         // 更新缓存
         redis_client redis;
         redis.update_user_score(id, 30);
-        return true;
+        return ret;
     }
 
     // 失败时天梯分数减少30，战斗场次着呢宫颈癌1，其他不变
@@ -251,13 +297,24 @@ public:
 #define USER_LOSE "update user set score=score-30,total_count=total_count+1 where id=%d;"
         char sql[4096] = {0};
         sprintf(sql, USER_LOSE, id);
-        bool ret = mysql_util::mysql_exec(_mysql, sql);
-        if (ret == false)
-        {
-            DLOG("update loss user info failed!!\n");
+        
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
             return false;
         }
-        return true;
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] update loss user info failed!!\n");
+        } else {
+            fprintf(stdout, "[MySQL] update loss user info success\n");
+        }
+        
+        _pool->returnConnection(conn);
+        return ret;
     }
 
     // 获取玩家统计数据
@@ -267,21 +324,30 @@ public:
         char sql[4096] = {0};
         sprintf(sql, GET_PLAYER_STATS, uid);
         MYSQL_RES *res = NULL;
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            bool ret = mysql_util::mysql_exec(_mysql, sql);
-            if (ret == false)
-            {
-                DLOG("get player stats failed!!\n");
-                return false;
-            }
-            res = mysql_store_result(_mysql);
-            if (res == NULL)
-            {
-                DLOG("have no player stats info!!");
-                return false;
-            }
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
+            return false;
         }
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] get player stats failed!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        res = mysql_store_result(conn);
+        if (res == NULL)
+        {
+            fprintf(stdout, "[MySQL] have no player stats info!!\n");
+            _pool->returnConnection(conn);
+            return false;
+        }
+        
+        _pool->returnConnection(conn);
+        fprintf(stdout, "[MySQL] get player stats query executed successfully\n");
         int row_num = mysql_num_rows(res);
         if (row_num != 1)
         {
@@ -322,12 +388,24 @@ public:
                 stats.get("defensive_level", existing_stats.get("defensive_level", 50)).asInt(),
                 stats.get("avg_move_time", existing_stats.get("avg_move_time", 5.0)).asFloat(),
                 uid);
-            bool ret = mysql_util::mysql_exec(_mysql, sql);
-            if (ret == false)
-            {
-                DLOG("update player stats failed!!\n");
+            
+            MYSQL *conn = _pool->getConnection();
+            if (!conn) {
+                DLOG("获取数据库连接失败");
                 return false;
             }
+            
+            fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+            bool ret = mysql_util::mysql_exec(conn, sql);
+            if (ret == false)
+            {
+                fprintf(stdout, "[MySQL] update player stats failed!!\n");
+            } else {
+                fprintf(stdout, "[MySQL] update player stats success\n");
+            }
+            
+            _pool->returnConnection(conn);
+            return ret;
         }
         else
         {
@@ -343,14 +421,25 @@ public:
                 stats.get("aggressive_level", 50).asInt(),
                 stats.get("defensive_level", 50).asInt(),
                 stats.get("avg_move_time", 5.0).asFloat());
-            bool ret = mysql_util::mysql_exec(_mysql, sql);
-            if (ret == false)
-            {
-                DLOG("insert player stats failed!!\n");
+            
+            MYSQL *conn = _pool->getConnection();
+            if (!conn) {
+                DLOG("获取数据库连接失败");
                 return false;
             }
+            
+            fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+            bool ret = mysql_util::mysql_exec(conn, sql);
+            if (ret == false)
+            {
+                fprintf(stdout, "[MySQL] insert player stats failed!!\n");
+            } else {
+                fprintf(stdout, "[MySQL] insert player stats success\n");
+            }
+            
+            _pool->returnConnection(conn);
+            return ret;
         }
-        return true;
     }
 
     // 记录游戏结果
@@ -359,13 +448,24 @@ public:
 #define INSERT_GAME_RECORD "insert into game_records (room_id, white_uid, black_uid, winner_uid, moves_json, game_duration) values (%llu, %llu, %llu, %llu, '%s', %d);"
         char sql[4096] = {0};
         sprintf(sql, INSERT_GAME_RECORD, room_id, white_uid, black_uid, winner_uid, moves_json.c_str(), game_duration);
-        bool ret = mysql_util::mysql_exec(_mysql, sql);
-        if (ret == false)
-        {
-            DLOG("insert game record failed!!\n");
+        
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
             return false;
         }
-        return true;
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
+        bool ret = mysql_util::mysql_exec(conn, sql);
+        if (ret == false)
+        {
+            fprintf(stdout, "[MySQL] insert game record failed!!\n");
+        } else {
+            fprintf(stdout, "[MySQL] insert game record success\n");
+        }
+        
+        _pool->returnConnection(conn);
+        return ret;
     }
 
     // 存储玩家特征
@@ -378,37 +478,50 @@ public:
         sprintf(check_sql, "select * from player_features where uid = %llu;", uid);
         MYSQL_RES *res = NULL;
         bool exists = false;
+        
+        MYSQL *conn = _pool->getConnection();
+        if (!conn) {
+            DLOG("获取数据库连接失败");
+            return false;
+        }
+        
+        fprintf(stdout, "[MySQL] 执行SQL: %s\n", check_sql);
+        bool ret = mysql_util::mysql_exec(conn, check_sql);
+        if (ret)
         {
-            std::unique_lock<std::mutex> lock(_mutex);
-            bool ret = mysql_util::mysql_exec(_mysql, check_sql);
-            if (ret)
+            res = mysql_store_result(conn);
+            if (res && mysql_num_rows(res) > 0)
             {
-                res = mysql_store_result(_mysql);
-                if (res && mysql_num_rows(res) > 0)
-                {
-                    exists = true;
-                }
-                if (res) mysql_free_result(res);
+                exists = true;
+                fprintf(stdout, "[MySQL] 玩家特征记录已存在，将更新\n");
+            } else {
+                fprintf(stdout, "[MySQL] 玩家特征记录不存在，将插入\n");
             }
+            if (res) mysql_free_result(res);
         }
         
         char sql[4096] = {0};
         if (exists)
         {
             sprintf(sql, UPDATE_PLAYER_FEATURES, feature_vector.c_str(), uid);
+            fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
         }
         else
         {
             sprintf(sql, INSERT_PLAYER_FEATURES, uid, feature_vector.c_str());
+            fprintf(stdout, "[MySQL] 执行SQL: %s\n", sql);
         }
         
-        bool ret = mysql_util::mysql_exec(_mysql, sql);
+        ret = mysql_util::mysql_exec(conn, sql);
         if (ret == false)
         {
-            DLOG("store player features failed!!\n");
-            return false;
+            fprintf(stdout, "[MySQL] store player features failed!!\n");
+        } else {
+            fprintf(stdout, "[MySQL] store player features success\n");
         }
-        return true;
+        
+        _pool->returnConnection(conn);
+        return ret;
     }
 };  
 

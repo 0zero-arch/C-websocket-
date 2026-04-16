@@ -7,6 +7,7 @@
 #define DBNAME "gobang"
 #include "matcher.hpp"
 #include <sw/redis++/redis++.h> //
+#include <cstdlib>
 // 数据库封装的测试
 // void db_test()
 // {
@@ -79,10 +80,16 @@
 //     }
 // }
 
-int main()
+int main(int argc,char* argv[])
 {
     // online_test();
+    int server_port = 8085;
+    if(argc >1)
+    {
+        server_port = atoi(argv[1]);
+    }
+    std::cout << "启动服务器，监听端口: " << server_port << std::endl;
     gobang_server_with_ai _server(HOST,USER,PASS,DBNAME,PORT);
-    _server.start(8085);
+    _server.start(server_port);
     return 0;
 }

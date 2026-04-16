@@ -36,7 +36,7 @@
         let chess = document.getElementById('chess');
         let context = chess.getContext('2d');//获取chess控件的2d画布
 
-        var ws_url = "ws://" + location.host.replace(/:[0-9]+$/, ":8085") + "/room";
+        var ws_url = "ws://" + location.host.replace(/:[0-9]+$/, ":8888") + "/room";
         var ws_hdl = null;
         var reconnectAttempts = 0;
         var maxReconnectAttempts = 5;

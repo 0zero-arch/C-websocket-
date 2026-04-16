@@ -1,6 +1,7 @@
 #ifndef __M_UTIL_H__
 #define __M_UTIL_H__
-#include "logger.hpp"
+
+// 首先包含标准库头文件
 #include <iostream>
 #include <sstream>
 #include <fstream>  //这个头文件包含了文件输入输出流的类定义，如std::ifstream、std::ofstream和std::fstream等，用于处理文件的读写操作
@@ -8,6 +9,13 @@
 #include <memory>
 #include <vector>
 #include <cstdint> //这个头文件包含了固定宽度整数类型的定义，如int8_t、uint16_t、int32_t等，用于确保整数类型具有特定的位数和符号属性
+#include <ios>      // 解决std::basic_ios相关的编译错误
+#include <locale>   // 解决std::locale相关的编译错误
+
+// 然后包含自定义头文件
+#include "logger.hpp"
+
+// 最后包含第三方库头文件
 #include <jsoncpp/json/json.h>
 #include <mysql/mysql.h>
 

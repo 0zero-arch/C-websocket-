@@ -105,13 +105,15 @@ private:
     // 用户登录功能请求的处理
     void login(wsserver_t::connection_ptr &conn)
     {
+        //
+        DLOG("模拟压测login start!");
         // 1.获取请求正文，并进行json反序列化，得到用户名和密码
         std::string req_body = conn->get_request_body();
         Json::Value login_info;
         bool ret = json_util::unserialize(req_body, login_info);
         if (ret == false)
         {
-            DLOG("反序列化登录信息失败");
+            DLOG("反序列化登录信息失败");   //压力测试卡在这一行
             return http_resp(conn, false, websocketpp::http::status_code::bad_request, "请求的正文格式错误");
         }
         // 2.校验正文完整性，进行数据库的用户信息验证
