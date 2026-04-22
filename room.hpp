@@ -56,7 +56,7 @@ private:
         }
         return (count >= 5);
     }
-    uint64_t check_win(int row, int col, int color)
+    bool check_win(int row, int col, int color)
     {
         // 参数分别代表当前下的子的行号，列号，以及当前落子的颜色(编号)
         // 从下棋位置的四个方向上检测是否出现了5个以及以上相同颜色的棋子
@@ -65,10 +65,10 @@ private:
             five(row, col, -1, 1, color) || /*正斜方向*/
             five(row, col, -1, -1, color))  /*反斜方向*/
         {
-            return color == CHESS_WHITE ? _white_id : _black_id;
+            return true;
         }
         // 赢了返回该用户id，没赢返回0交给上一层用户判断使用
-        return 0;
+        return false;
     }
 
 public:
@@ -109,6 +109,16 @@ public:
     {
         DLOG("房间：处理走棋请求，room_id=%llu, uid=%llu, row=%d, col=%d", 
               _room_id, req["uid"].asUInt64(), req["row"].asInt(), req["col"].asInt());
+        
+        // 检查游戏是否已经结束
+        if (_statu == GAME_OVER)
+        {
+            DLOG("房间：游戏已结束，拒绝走棋请求");
+            Json::Value json_resp = req;
+            json_resp["result"] = false;
+            json_resp["reason"] = "游戏已结束，无法继续走棋! ";
+            return json_resp;
+        }
         
         Json::Value json_resp = req; //
         // 判断房间中玩家是否在线
@@ -154,18 +164,24 @@ public:
         _board[chess_row][chess_col] = cur_color;
         
         // 判断是否有玩家胜利，从当前位置开始判断是否存在五星连珠
-        uint64_t winner_id = check_win(chess_row, chess_col, cur_color);
-        DLOG("房间：检查胜利，winner_id=%llu", winner_id);
-        
-        if (winner_id != 0)
+        bool has_winner = check_win(chess_row, chess_col, cur_color);
+        DLOG("房间：检查胜利结果，has_winner=%d", has_winner);
+        int64_t winner_id = 0;
+        if (has_winner)
         {
+            //判断winner是否是ai，如果是ai则winner_id设置为-1
+            winner_id = (cur_color == CHESS_WHITE) ? _white_id : _black_id;
+            if(winner_id == 0) {
+                winner_id = -1; // AI获胜
+            }
+            _statu = GAME_OVER; // 更新游戏状态为结束
             json_resp["reason"] = "五星连珠，站无敌! ";
-            DLOG("房间：游戏结束，获胜者=%llu", winner_id);
+            DLOG("房间：游戏结束，获胜者=%lld", winner_id);
         }
         
         json_resp["result"] = true;
-        json_resp["winner"] = (Json::UInt64)winner_id;
-        DLOG("房间：走棋处理完成，result=true, winner=%llu", winner_id);
+        json_resp["winner"] = (Json::Int64)winner_id;
+        DLOG("房间：走棋处理完成，result=true, winner=%lld", winner_id);
         return json_resp;
     }
     // 处理聊天动作
@@ -191,7 +207,7 @@ public:
         Json::Value json_resp;
         if (_statu == GAME_START)
         {
-            uint64_t winner_id = (Json::UInt64)(uid == _white_id ? _black_id : _white_id);
+            int64_t winner_id = (Json::Int64)(uid == _white_id ? _black_id : _white_id);
             json_resp["optype"] = "put_chess";
             json_resp["result"] = true;
             json_resp["reason"] = "对方掉线，不战而胜! ";
@@ -199,7 +215,7 @@ public:
             json_resp["uid"] = (Json::UInt64)uid;
             json_resp["row"] = -1;
             json_resp["col"] = -1;
-            json_resp["winner"] = (Json::UInt64)winner_id;
+            json_resp["winner"] = (Json::Int64)winner_id;
             
             // 只有当获胜者不是AI时，才更新分数
             if (winner_id != 0) {
@@ -232,13 +248,13 @@ public:
         if (req["optype"].asString() == "put_chess")
         {
             json_resp = handle_chess(req);
-            if (json_resp["winner"].asUInt64() != 0)
+            if (json_resp["winner"].asInt64() != 0)
             {
-                uint64_t winner_id = json_resp["winner"].asUInt64();
+                int64_t winner_id = json_resp["winner"].asInt64();
                 // 只有当获胜者不是AI时，才更新分数
-                if (winner_id != 0) {
+                if (winner_id != 0 && winner_id != -1) {
                     uint64_t loser_id = winner_id == _white_id ? _black_id : _white_id;
-                    _tb_user->win(winner_id);
+                    _tb_user->win(static_cast<uint64_t>(winner_id));
                     // 只有当失败者不是AI时，才更新分数
                     if (loser_id != 0) {
                         _tb_user->lose(loser_id);

@@ -3,6 +3,8 @@
 
 #include <random>
 #include <queue>
+#include <set>
+#include <chrono>
 #include "util.hpp"
 
 /**
@@ -198,28 +200,62 @@ public:
      * @return 最优着法的坐标 (row, col)
      */
     std::pair<int, int> getMove() {
+        auto start_time = std::chrono::high_resolution_clock::now();
         std::pair<int, int> bestMove = {7, 7}; // 默认下在中心
         int bestScore = -1000000; // 初始化为最小分数
         
         int searchDepth = _difficulty; // 搜索深度等于难度级别
         
-        // 遍历所有空位
+        // 收集所有已有棋子周围2格范围内的空位
+        std::set<std::pair<int, int>> candidateMoves;
+        
+        // 遍历棋盘，找到所有已有棋子
         for (int i = 0; i < 15; i++) {
             for (int j = 0; j < 15; j++) {
-                if (_board[i][j] == 0) { // 检查空位
-                    _board[i][j] = 2; // 假设AI下黑棋
-                    
-                    int score = minimax(searchDepth - 1, false); // 搜索
-                    
-                    _board[i][j] = 0; // 回溯，恢复棋盘
-                    
-                    if (score > bestScore) { // 找到更好的着法
-                        bestScore = score;
-                        bestMove = {i, j};
+                if (_board[i][j] != 0) { // 找到已有棋子
+                    // 遍历周围2格范围内的所有位置
+                    for (int di = -2; di <= 2; di++) {
+                        for (int dj = -2; dj <= 2; dj++) {
+                            int ni = i + di;
+                            int nj = j + dj;
+                            // 检查边界和是否为空位
+                            if (ni >= 0 && ni < 15 && nj >= 0 && nj < 15 && _board[ni][nj] == 0) {
+                                candidateMoves.insert({ni, nj});
+                            }
+                        }
                     }
                 }
             }
         }
+        
+        // 如果没有候选位置（棋盘为空），默认下在中心
+        if (candidateMoves.empty()) {
+            auto end_time = std::chrono::high_resolution_clock::now();
+            auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+            fprintf(stdout, "[AI] minimax算法执行耗时: %ld 毫秒, 搜索深度: %d, 候选位置: 0\n", duration, searchDepth);
+            return bestMove;
+        }
+        
+        // 遍历候选空位
+        for (const auto& move : candidateMoves) {
+            int i = move.first;
+            int j = move.second;
+            
+            _board[i][j] = 2; // 假设AI下黑棋
+            
+            int score = minimax(searchDepth - 1, false); // 搜索
+            
+            _board[i][j] = 0; // 回溯，恢复棋盘
+            
+            if (score > bestScore) { // 找到更好的着法
+                bestScore = score;
+                bestMove = {i, j};
+            }
+        }
+        
+        auto end_time = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+        fprintf(stdout, "[AI] minimax算法执行耗时: %ld 毫秒, 搜索深度: %d, 候选位置: %d\n", duration, searchDepth, (int)candidateMoves.size());
         
         return bestMove; // 返回最优着法
     }

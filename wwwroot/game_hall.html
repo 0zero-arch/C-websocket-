@@ -185,7 +185,7 @@
 
     <script src="./js/jquery.min.js"></script>
     <script>
-        var ws_url = "ws://" + location.host.replace(/:[0-9]+$/, ":8888") + "/hall";
+        var ws_url = "ws://" + window.location.host + "/hall";
         var ws_hdl = null;
 
         //设置页面close前的处理动作

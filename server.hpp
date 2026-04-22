@@ -661,6 +661,7 @@ public:
     
     // AI出招处理
     void handleAIMove(uint64_t room_id) {
+        auto total_start = std::chrono::high_resolution_clock::now();
         DLOG("AI走棋：开始处理，room_id=%llu", room_id);
         
         auto it = _ai_opponents.find(room_id);
@@ -676,16 +677,26 @@ public:
         }
         
         // 获取当前棋盘
+        auto board_start = std::chrono::high_resolution_clock::now();
         DLOG("AI走棋：获取当前棋盘状态");
         auto board = rp->getBoard();
+        auto board_end = std::chrono::high_resolution_clock::now();
+        auto board_duration = std::chrono::duration_cast<std::chrono::milliseconds>(board_end - board_start).count();
+        DLOG("AI走棋：获取棋盘耗时: %ld 毫秒", board_duration);
+        
         it->second.setBoard(board);
         
         // AI计算最优着法
+        auto ai_calc_start = std::chrono::high_resolution_clock::now();
         DLOG("AI走棋：开始计算最优着法");
         auto [ai_row, ai_col] = it->second.getMove();
+        auto ai_calc_end = std::chrono::high_resolution_clock::now();
+        auto ai_calc_duration = std::chrono::duration_cast<std::chrono::milliseconds>(ai_calc_end - ai_calc_start).count();
+        DLOG("AI走棋：AI计算耗时: %ld 毫秒", ai_calc_duration);
         DLOG("AI走棋：计算完成，AI选择位置(row,col)=(%d,%d)", ai_row, ai_col);
         
         // 构造AI着法请求
+        auto handle_start = std::chrono::high_resolution_clock::now();
         Json::Value ai_move;
         ai_move["optype"] = "put_chess";
         ai_move["room_id"] = (Json::UInt64)room_id;
@@ -698,7 +709,14 @@ public:
         // 直接调用房间处理
         DLOG("AI走棋：调用房间处理走棋请求");
         rp->handle_request(ai_move);
-        DLOG("AI走棋：处理完成");
+        auto handle_end = std::chrono::high_resolution_clock::now();
+        auto handle_duration = std::chrono::duration_cast<std::chrono::milliseconds>(handle_end - handle_start).count();
+        
+        auto total_end = std::chrono::high_resolution_clock::now();
+        auto total_duration = std::chrono::duration_cast<std::chrono::milliseconds>(total_end - total_start).count();
+        
+        DLOG("AI走棋：房间处理耗时: %ld 毫秒", handle_duration);
+        DLOG("AI走棋：处理完成，总耗时: %ld 毫秒", total_duration);
     }
     
     // 重写房间消息处理函数，添加AI对战支持
